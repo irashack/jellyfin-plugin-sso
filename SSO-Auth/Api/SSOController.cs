@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -1332,6 +1333,54 @@ public class SSOController : ControllerBase
         }
 
         return Ok(new { linked });
+    }
+
+    /// <summary>
+    /// Looks up the non-administrator Jellyfin user an OpenID identity is linked to, for a service that
+    /// binds accounts by identity (Reeltinee, homelab-ops #4739). Requires administrator privileges.
+    /// The identity is never echoed back or logged.
+    /// </summary>
+    /// <param name="provider">The name of an existing OpenID provider.</param>
+    /// <param name="request">The JSON body holding the identity's link key (<c>sub</c>).</param>
+    /// <returns>
+    /// 200 with <c>{"user_id": "32 hex digits"}</c>; 400 for a missing, blank or over-long key; 404 for an
+    /// unknown provider, an identity linked to no user, or one linked to an administrator or a user that no
+    /// longer exists.
+    /// </returns>
+    [Authorize(Policy = Policies.RequiresElevation)]
+    [HttpPost("OID/AdminLookup/{provider}")]
+    [Consumes(MediaTypeNames.Application.Json)]
+    [Produces(MediaTypeNames.Application.Json)]
+    public ActionResult AdminLookupLink([FromRoute] string provider, [FromBody] AdminLinkRequest request)
+    {
+        string sub = request?.Sub;
+        if (string.IsNullOrWhiteSpace(sub) || sub.Length > MaxAdminLinkSubjectLength)
+        {
+            return BadRequest("The sub field is required and must be 1 to 255 characters.");
+        }
+
+        Guid jellyfinUserId;
+        lock (ConfigLock)
+        {
+            if (!OidProviderExists(provider))
+            {
+                return NotFound("No matching provider found");
+            }
+
+            if (!GetCanonicalLinks("oid", provider).TryGetValue(sub, out jellyfinUserId))
+            {
+                return NotFound("No linked user found");
+            }
+        }
+
+        User user = _userManager.GetUserById(jellyfinUserId);
+        if (user == null || user.HasPermission(PermissionKind.IsAdministrator))
+        {
+            _logger.LogInformation("Admin lookup for user {UserId}: not handed out (missing or an administrator)", jellyfinUserId);
+            return NotFound("No linked user found");
+        }
+
+        return Ok(new { user_id = jellyfinUserId.ToString("N", CultureInfo.InvariantCulture) });
     }
 
     private static bool OidProviderExists(string provider)
