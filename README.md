@@ -83,7 +83,7 @@ Report bugs and feature requests in this repository's [issues](https://github.co
 
 Add the package repository [https://raw.githubusercontent.com/irashack/jellyfin-plugin-sso/manifest-release/manifest.json](https://raw.githubusercontent.com/irashack/jellyfin-plugin-sso/manifest-release/manifest.json) to your Jellyfin plugin repositories, then install **SSO-Auth** from the catalog and restart Jellyfin. Each version's zip, with MD5 and SHA-256 checksums, is also on the [releases page](https://github.com/irashack/jellyfin-plugin-sso/releases). This fork publishes formal releases only, no nightly builds.
 
-Versions: `5.1.1.3003` is K0lin's 5.1.1 plus this fork's release number (3001 and 3002 were the releases on Buco7854's 5.0.0.3). Jellyfin sees it as newer than either upstream's 5.1.1 or 5.0.0.x.
+Versions: K0lin's version plus this fork's release number as a fourth part, so `5.1.1.3004` is K0lin's 5.1.1 plus release 3004 (3001 and 3002 were the releases on Buco7854's 5.0.0.3). Jellyfin sees it as newer than either upstream's 5.1.1 or 5.0.0.x.
 
 ### Testing a local build
 
