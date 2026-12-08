@@ -52,6 +52,18 @@ And one change of behavior in the shared code: `POST /sso/SAML/Auth/{provider}` 
 
 The plugin's GUID (`505ce9d1-d916-42fa-86ca-673ef241d7df`), name and every configuration key are unchanged, so an installed copy of K0lin's, Buco7854's or 9p4's plugin is replaced in place and keeps its settings and links.
 
+## How it's made
+
+The plugin is 9p4's, K0lin's and its other contributors' work. This fork's
+part, the changes listed above, their tests and the fork's release process, is
+written by AI coding agents (Anthropic's Claude, through Claude Code) under its
+maintainer's direction, and so is each move onto a new K0lin release. The
+maintainer decides which changes the fork carries and when it releases; the
+agents write the code, the tests and these docs, and review each other's
+changes, and the maintainer does not review the code line by line. Nothing
+merges until CI passes: the release-metadata check, a warnings-as-errors build
+and the unit tests, and the Prettier format check.
+
 ## Current State
 
 This is alpha software. **This version requires Jellyfin 12.0 or later** (.NET 10). The sign-in flow is available in the web UI and in clients that support [Quick Connect](https://jellyfin.org/docs/general/server/quick-connect).
