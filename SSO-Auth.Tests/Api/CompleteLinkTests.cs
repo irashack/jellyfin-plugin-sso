@@ -102,7 +102,6 @@ public sealed class CompleteLinkTests : IDisposable
         {
             IsAuthenticated = true,
             User = user,
-            UserId = user.Id,
         });
         return NewController();
     }
