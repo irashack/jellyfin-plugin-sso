@@ -8,6 +8,14 @@
     "owner": "irashack",
     "versions": [
       {
+        "changelog": "Security fixes. Same GUID and configuration keys.\n\n- **Account linking (link CSRF).** The identity provider's callback no longer writes the link. Its page posts a single-use token to `POST /sso/{mode}/CompleteLink/{provider}` with the browser's Jellyfin session, and the link is written only when that user started the transaction. Before, another browser holding the provider URL could link its identity to the starter's account.\n- **SAML.** Responses must match the configured audience and validity window, not only carry a valid signature. The legacy `POST {mode}/Link/{provider}/{jellyfinUserId}` route is removed.\n- **Sign-in starts.** Anonymous OpenID starts are limited to 30 a minute per client address (then 429), and pending authorization states are capped at 1,000 (then 503).\n- **AvatarUrlFormat.** Claim values are URL-encoded. Only https URLs to public hosts are fetched, checked again at connect time, with no redirects, no proxy and a 5 MB limit.\n",
+        "checksum": "0e186154e4be952093977a63045e2310",
+        "sourceUrl": "https://github.com/irashack/jellyfin-plugin-sso/releases/download/v5.1.1.3005/sso-auth_5.1.1.3005.zip",
+        "targetAbi": "12.0.0.0",
+        "timestamp": "2026-12-10T16:49:03Z",
+        "version": "5.1.1.3005"
+      },
+      {
         "changelog": "Admin lookup: `POST /sso/OID/AdminLookup/{provider}` with `{\"sub\": ...}` answers `{\"user_id\": ...}` for the non-administrator user an OpenID identity is linked to (404 otherwise). Administrator privileges required; the identity is never logged. Lets a service bind accounts by identity rather than by name.",
         "checksum": "98847e41eef7afde01e46a08a03dd136",
         "sourceUrl": "https://github.com/irashack/jellyfin-plugin-sso/releases/download/v5.1.1.3004/sso-auth_5.1.1.3004.zip",
