@@ -1,5 +1,6 @@
 using System;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace Jellyfin.Plugin.SSO_Auth.Api;
 
@@ -16,7 +17,7 @@ internal sealed class SignInStartLimiter
     /// <summary>The most client addresses tracked at once; past it every start is refused until windows end.</summary>
     internal const int DefaultTrackedClients = 10000;
 
-    private readonly ConcurrentDictionary<string, Window> _windows = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Window> _windows = new(StringComparer.Ordinal);
     private readonly int _limit;
     private readonly TimeSpan _window;
     private readonly int _trackedClients;
@@ -52,12 +53,9 @@ internal sealed class SignInStartLimiter
         {
             if (!_windows.ContainsKey(client) && _windows.Count >= _trackedClients)
             {
-                foreach (var entry in _windows)
+                foreach (var key in _windows.Where(entry => now - entry.Value.Started >= _window).Select(entry => entry.Key).ToList())
                 {
-                    if (now - entry.Value.Started >= _window)
-                    {
-                        _windows.TryRemove(entry.Key, out _);
-                    }
+                    _windows.Remove(key);
                 }
 
                 if (_windows.Count >= _trackedClients)
@@ -66,8 +64,7 @@ internal sealed class SignInStartLimiter
                 }
             }
 
-            var current = _windows.GetValueOrDefault(client);
-            if (current is null || now - current.Started >= _window)
+            if (!_windows.TryGetValue(client, out var current) || now - current.Started >= _window)
             {
                 _windows[client] = new Window(now, 1);
                 return true;
