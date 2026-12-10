@@ -646,9 +646,9 @@ public class SSOController : ControllerBase
         {
             var samlResponse = new Response(config.SamlCertificate, Request.Form["SAMLResponse"]);
 
-            if (!samlResponse.IsValid())
+            if (!samlResponse.IsValid(config.SamlClientId))
             {
-                return Problem("Invalid SAML signature");
+                return Problem("Invalid SAML response");
             }
 
             string providerUserId = samlResponse.GetNameID();
@@ -889,9 +889,9 @@ public class SSOController : ControllerBase
         {
             var samlResponse = new Response(config.SamlCertificate, response.Data);
 
-            if (!samlResponse.IsValid())
+            if (!samlResponse.IsValid(config.SamlClientId))
             {
-                return Problem("Invalid SAML signature");
+                return Problem("Invalid SAML response");
             }
 
             string providerUserId = samlResponse.GetNameID();

@@ -24,6 +24,8 @@ namespace Jellyfin.Plugin.SSO_Auth;
 /// </summary>
 public class Response
 {
+    private static readonly TimeSpan ClockSkew = TimeSpan.FromMinutes(3);
+
     private readonly X509Certificate2 _certificate;
     private XmlDocument _xmlDoc;
     private XmlNamespaceManager _xmlNameSpaceManager; // we need this one to run our XPath queries on the SAML XML
@@ -94,32 +96,26 @@ public class Response
     }
 
     /// <summary>
-    /// Checks whether the XML response is valid by verifying the signature.
+    /// Checks whether the response may be trusted by this service provider: the signature is valid,
+    /// the assertion was issued to <paramref name="expectedAudience"/> whenever it names its audience,
+    /// it carries an expiry, and it is within its validity window.
     /// </summary>
-    /// <returns>Whether the XML response is valid.</returns>
-    public bool IsValid()
-    {
-        var nodeList = _xmlDoc.SelectNodes("//ds:Signature", _xmlNameSpaceManager);
-
-        var signedXml = new SignedXml(_xmlDoc);
-
-        if (nodeList.Count == 0)
-        {
-            return false;
-        }
-
-        signedXml.LoadXml((XmlElement)nodeList[0]);
-        return ValidateSignatureReference(signedXml) && signedXml.CheckSignature(_certificate, true) && !IsExpired();
-    }
-
-    /// <summary>
-    /// Checks whether the response is valid for the given service provider.
-    /// </summary>
-    /// <param name="expectedAudience">The service provider's entity ID.</param>
+    /// <param name="expectedAudience">The service provider's entity ID, as sent as the request's Issuer.</param>
     /// <returns>Whether the response is valid.</returns>
     public bool IsValid(string expectedAudience)
     {
-        return IsValid();
+        return IsValid(expectedAudience, DateTimeOffset.UtcNow);
+    }
+
+    /// <summary>
+    /// Checks whether the response may be trusted by this service provider at a given time.
+    /// </summary>
+    /// <param name="expectedAudience">The service provider's entity ID, as sent as the request's Issuer.</param>
+    /// <param name="now">The current time.</param>
+    /// <returns>Whether the response is valid.</returns>
+    internal bool IsValid(string expectedAudience, DateTimeOffset now)
+    {
+        return HasValidSignature() && IsForAudience(expectedAudience) && IsWithinValidityWindow(now);
     }
 
     /// <summary>
@@ -197,16 +193,109 @@ public class Response
         return true;
     }
 
-    private bool IsExpired()
+    private bool HasValidSignature()
     {
-        var expirationDate = DateTime.MaxValue;
-        var node = _xmlDoc.SelectSingleNode("/samlp:Response/saml:Assertion[1]/saml:Subject/saml:SubjectConfirmation/saml:SubjectConfirmationData", _xmlNameSpaceManager);
-        if (node != null && node.Attributes["NotOnOrAfter"] != null)
+        var nodeList = _xmlDoc.SelectNodes("//ds:Signature", _xmlNameSpaceManager);
+        if (nodeList.Count == 0)
         {
-            DateTime.TryParse(node.Attributes["NotOnOrAfter"].Value, out expirationDate);
+            return false;
         }
 
-        return DateTime.UtcNow > expirationDate.ToUniversalTime();
+        var signedXml = new SignedXml(_xmlDoc);
+        signedXml.LoadXml((XmlElement)nodeList[0]);
+        return ValidateSignatureReference(signedXml) && signedXml.CheckSignature(_certificate, true);
+    }
+
+    // Identity providers such as Keycloak sign the responses for every client of a realm with
+    // one key, so a valid signature does not show that the response was issued to this
+    // service provider. Every AudienceRestriction must name it (SAML 2.0 core, 2.5.1.4).
+    private bool IsForAudience(string expectedAudience)
+    {
+        var restrictions = _xmlDoc.SelectNodes("/samlp:Response/saml:Assertion[1]/saml:Conditions/saml:AudienceRestriction", _xmlNameSpaceManager);
+        foreach (XmlNode restriction in restrictions)
+        {
+            if (string.IsNullOrWhiteSpace(expectedAudience))
+            {
+                return false;
+            }
+
+            bool matched = false;
+            foreach (XmlNode audience in restriction.SelectNodes("saml:Audience", _xmlNameSpaceManager))
+            {
+                if (string.Equals(audience.InnerText.Trim(), expectedAudience.Trim(), StringComparison.Ordinal))
+                {
+                    matched = true;
+                    break;
+                }
+            }
+
+            if (!matched)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // The assertion must expire (Conditions or bearer SubjectConfirmationData NotOnOrAfter), and every
+    // NotBefore and NotOnOrAfter it carries is honored, allowing for clock skew.
+    private bool IsWithinValidityWindow(DateTimeOffset now)
+    {
+        bool hasExpiry = false;
+
+        var conditions = _xmlDoc.SelectSingleNode("/samlp:Response/saml:Assertion[1]/saml:Conditions", _xmlNameSpaceManager);
+        if (!CheckWindow(conditions, now, ref hasExpiry))
+        {
+            return false;
+        }
+
+        var confirmations = _xmlDoc.SelectNodes("/samlp:Response/saml:Assertion[1]/saml:Subject/saml:SubjectConfirmation/saml:SubjectConfirmationData", _xmlNameSpaceManager);
+        foreach (XmlNode confirmation in confirmations)
+        {
+            if (!CheckWindow(confirmation, now, ref hasExpiry))
+            {
+                return false;
+            }
+        }
+
+        return hasExpiry;
+    }
+
+    private static bool CheckWindow(XmlNode node, DateTimeOffset now, ref bool hasExpiry)
+    {
+        if (node is null)
+        {
+            return true;
+        }
+
+        string notBefore = node.Attributes?["NotBefore"]?.Value;
+        if (notBefore is not null && (!TryParseInstant(notBefore, out var start) || now + ClockSkew < start))
+        {
+            return false;
+        }
+
+        string notOnOrAfter = node.Attributes?["NotOnOrAfter"]?.Value;
+        if (notOnOrAfter is not null)
+        {
+            if (!TryParseInstant(notOnOrAfter, out var end) || now - ClockSkew >= end)
+            {
+                return false;
+            }
+
+            hasExpiry = true;
+        }
+
+        return true;
+    }
+
+    private static bool TryParseInstant(string value, out DateTimeOffset instant)
+    {
+        return DateTimeOffset.TryParse(
+            value,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+            out instant);
     }
 
     /// <summary>

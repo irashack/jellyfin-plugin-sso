@@ -35,6 +35,7 @@ This fork's own changes:
 2. **Live TV permissions are left alone when `enableAuthorization` is off.** K0lin's fork (like 9p4's) writes the provider's Live TV defaults onto the user at every sign-in even with authorization off, overriding Live TV access an administrator set per user. Here, as for every other permission, they are written only with authorization on.
 3. **Admin link API**, `POST|DELETE|GET /sso/OID/AdminLink/{provider}/{jellyfinUserId}` and `POST /sso/OID/AdminLookup/{provider}`, for linking identities to existing users with an administrator API key, plus one lock around every write of provider configurations and links. See [Admin link API](#admin-link-api).
 4. **`disablePasswordLogin`** (**Disable password sign-in** on the configuration page; default `false`): refuses Jellyfin's own username and password sign-in at the API, so the server is SSO-only, with a list of break-glass users who may still use a password. Quick Connect and API keys keep working. See [Disabling password sign-in](#disabling-password-sign-in).
+5. **SAML responses must be meant for this server.** Besides the signature, a SAML response is accepted only if every `AudienceRestriction` in its assertion names the provider's `samlClientId`, it carries an expiry (`NotOnOrAfter` on its `Conditions` or `SubjectConfirmationData`), and it is inside every `NotBefore`/`NotOnOrAfter` window it states, with three minutes of clock skew allowed. Identity providers such as Keycloak sign the responses for all clients of a realm with one key, so before this a response issued to another application could be posted to `SAML/Auth` for a Jellyfin session as that user. Set the audience in the identity provider to the same value as `samlClientId` (Keycloak does this by itself).
 
 Carried over from Buco7854's fork:
 
@@ -246,14 +247,14 @@ The API is all done from a base URL of `/sso/`. JSON keys are case-insensitive; 
 - POST `SAML/post/PROVIDER_NAME` (old path `SAML/p/PROVIDER_NAME`): the assertion consumer service. It accepts the provider's form post and returns HTML and JavaScript that complete the sign-in, or completes a link started by `SAML/StartLink`.
 - POST `SAML/Auth/PROVIDER_NAME`: called by that page to receive Jellyfin credentials. JSON body:
   - `deviceId`, `deviceName`, `appName`, `appVersion`: strings describing the client.
-  - `data`: string. The signed SAML response. Its signature and the provider's `roles` are checked.
+  - `data`: string. The signed SAML response. Its signature, audience and validity window and the provider's `roles` are checked.
 - POST `SAML/StartLink/PROVIDER_NAME` (_signed in_): starts linking a SAML identity to the signed-in user and answers the provider URL to open, as text.
 
 #### SAML configuration keys
 
 - POST `SAML/Add/PROVIDER_NAME` (_admin_): adds or replaces the configuration of a SAML provider. JSON body (every key optional; booleans default to `false`, lists to empty, strings to unset):
   - `samlEndpoint`: string. The SAML endpoint.
-  - `samlClientId`: string. The SAML client ID.
+  - `samlClientId`: string. The SAML client ID: the plugin's entity ID, sent as the `Issuer` of its requests. A response whose assertion names any other audience is refused.
   - `samlCertificate`: string. The base64 encoded SAML certificate.
   - `enabled`: boolean. Whether the provider is enabled.
   - `enableAuthorization`: boolean. Whether the plugin sets the user's permissions at every sign-in. See [Permissions at sign-in](#permissions-at-sign-in).
