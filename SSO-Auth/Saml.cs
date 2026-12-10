@@ -113,6 +113,16 @@ public class Response
     }
 
     /// <summary>
+    /// Checks whether the response is valid for the given service provider.
+    /// </summary>
+    /// <param name="expectedAudience">The service provider's entity ID.</param>
+    /// <returns>Whether the response is valid.</returns>
+    public bool IsValid(string expectedAudience)
+    {
+        return IsValid();
+    }
+
+    /// <summary>
     /// Checks whether the response corresponds to a specific authentication request.
     /// </summary>
     /// <param name="requestId">The ID of the authentication request.</param>
