@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 
 namespace Jellyfin.Plugin.SSO_Auth;
 
@@ -474,5 +475,71 @@ document.addEventListener('DOMContentLoaded', function () {
 
 // https://stackoverflow.com/a/25435165
 </script><iframe id='iframe-main' class='docs-texteventtarget-iframe' sandbox='allow-same-origin allow-forms allow-scripts' src='' style='position: absolute;width:0;height:0;border:0;'></iframe></body></html>";
+    }
+
+    /// <summary>
+    /// The page an identity provider's callback answers a linking transaction with. It posts the
+    /// completion token to <c>/sso/{mode}/CompleteLink/{provider}</c> with this browser's Jellyfin
+    /// session, so the link is written only for the user who started the transaction.
+    /// </summary>
+    /// <param name="token">The single-use completion token.</param>
+    /// <param name="provider">The provider name.</param>
+    /// <param name="baseUrl">The base URL of the Jellyfin installation.</param>
+    /// <param name="mode">The protocol, "oid" or "saml".</param>
+    /// <returns>A string with the HTML to serve to the client.</returns>
+    public static string LinkCompletion(string token, string provider, string baseUrl, string mode)
+    {
+        static string Js(string value) => JsonSerializer.Serialize(value ?? string.Empty);
+
+        return @"<!DOCTYPE html>
+<html><head>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<meta name='referrer' content='no-referrer'>
+<style>
+  body { background: #101010; color: #d1cfce; font-family: Noto Sans, sans-serif; }
+</style>
+</head><body>
+<p id='status'>Linking your account...</p>
+<noscript>Please enable JavaScript to finish linking your account.</noscript>
+<script>
+(async function () {
+    const token = " + Js(token) + @";
+    const provider = " + Js(provider) + @";
+    const mode = " + Js(mode) + @";
+    const version = " + Js(typeof(WebResponse).Assembly.GetName().Version?.ToString()) + @";
+    const baseUrl = " + Js(baseUrl) + @".replace(/\/+$/, '');
+    const status = document.getElementById('status');
+    const normalize = (address) => (address || '').replace(/\/+$/, '');
+    let server;
+    try {
+        const credentials = JSON.parse(localStorage.getItem('jellyfin_credentials') || '{}');
+        const signedIn = (credentials.Servers || []).filter((s) => s.AccessToken && s.UserId);
+        server = signedIn.find((s) => [s.LocalAddress, s.ManualAddress, s.RemoteAddress].map(normalize).includes(baseUrl)) || signedIn[0];
+    } catch (e) {
+        server = undefined;
+    }
+    if (!server) {
+        status.textContent = 'Sign in to Jellyfin in this browser, then start linking again from the linking page.';
+        return;
+    }
+    const deviceId = localStorage.getItem('_deviceId2');
+    const parts = ['Client=""SSO-Auth""', 'Device=""Browser""'];
+    if (deviceId) {
+        parts.push('DeviceId=""' + encodeURIComponent(deviceId) + '""');
+    }
+    parts.push('Version=""' + encodeURIComponent(version) + '""', 'Token=""' + encodeURIComponent(server.AccessToken) + '""');
+    const response = await fetch(baseUrl + '/sso/' + mode + '/CompleteLink/' + encodeURIComponent(provider), {
+        method: 'POST',
+        headers: { 'Authorization': 'MediaBrowser ' + parts.join(', '), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ Data: token }),
+        credentials: 'same-origin'
+    });
+    if (response.ok) {
+        window.location.replace(baseUrl + '/SSOViews/linking');
+        return;
+    }
+    status.textContent = 'Linking failed: ' + await response.text();
+})();
+</script></body></html>";
     }
 }

@@ -60,6 +60,14 @@ public class SSOController : ControllerBase
     private static readonly TimeSpan AuthorizationStateLifetime = TimeSpan.FromMinutes(10);
     private static readonly ConcurrentDictionary<string, TimedAuthorizeState> StateManager = new();
     private static readonly ConcurrentDictionary<string, TimedSamlLinkState> SamlLinkStateManager = new();
+    internal static readonly PendingLinkStore PendingLinks = new(AuthorizationStateLifetime);
+    private static readonly SignInStartLimiter StartLimiter = new(SignInStartLimiter.DefaultLimit, TimeSpan.FromMinutes(1));
+
+    /// <summary>
+    /// The most authorization states held at once (OpenID sign-in and linking, SAML linking). Past it a
+    /// start answers 503 until states expire.
+    /// </summary>
+    internal const int MaxAuthorizationStates = 1000;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SSOController"/> class.
@@ -198,9 +206,11 @@ public class SSOController : ControllerBase
 
             if (config.AvatarUrlFormat is not null)
             {
-                timedState.AvatarURL = result.User.Claims.Aggregate(
-                    config.AvatarUrlFormat,
-                    (s, claim) => s.Contains($"@{{{claim.Type}}}") ? s.Replace($"@{{{claim.Type}}}", claim.Value) : s);
+                timedState.AvatarURL = AvatarUrl.Build(config.AvatarUrlFormat, result.User.Claims)?.AbsoluteUri;
+                if (timedState.AvatarURL is null)
+                {
+                    _logger.LogWarning("OpenID provider {Provider}: AvatarUrlFormat did not produce an https URL to a public host; no avatar is fetched.", provider);
+                }
             }
 
             // The username claim (preferred_username unless configured), falling back to sub.
@@ -264,15 +274,8 @@ public class SSOController : ControllerBase
                         return BadRequest("The linking transaction is not associated with a Jellyfin user.");
                     }
 
-                    var linkResult = CreateCanonicalLink("oid", provider, timedState.LinkingUserId.Value, timedState.Username);
-                    if (linkResult is not NoContentResult)
-                    {
-                        StateManager.TryRemove(state, out _);
-                        return linkResult;
-                    }
-
                     StateManager.TryRemove(state, out _);
-                    return Redirect(GetRequestBase(config.SchemeOverride, config.PortOverride) + "/SSOViews/linking");
+                    return ParkLink("oid", provider, timedState.LinkingUserId.Value, timedState.Username, GetRequestBase(config.SchemeOverride, config.PortOverride));
                 }
 
                 if (config.RequireLinkedAccount && !HasLinkedUser("oid", provider, timedState.Username))
@@ -348,6 +351,16 @@ public class SSOController : ControllerBase
     private async Task<ActionResult> StartOidChallenge(string provider, bool isLinking, Guid? linkingUserId, bool returnStartUrl)
     {
         Invalidate();
+        if (!isLinking && !StartLimiter.TryStart(HttpContext.Connection.RemoteIpAddress?.ToString()))
+        {
+            return ReturnError(StatusCodes.Status429TooManyRequests, "Too many sign-in attempts. Try again in a minute.");
+        }
+
+        if (StateManager.Count >= MaxAuthorizationStates)
+        {
+            return ReturnError(StatusCodes.Status503ServiceUnavailable, "Too many sign-ins in progress. Try again in a few minutes.");
+        }
+
         OidConfig config;
         try
         {
@@ -437,6 +450,11 @@ public class SSOController : ControllerBase
                     state.Error,
                     state.ErrorDescription);
                 return ReturnError(StatusCodes.Status400BadRequest, $"Error preparing login: {state.Error} - {state.ErrorDescription}");
+            }
+
+            if (StateManager.Count >= MaxAuthorizationStates)
+            {
+                return ReturnError(StatusCodes.Status503ServiceUnavailable, "Too many sign-ins in progress. Try again in a few minutes.");
             }
 
             var timedState = new TimedAuthorizeState(state, DateTime.UtcNow)
@@ -680,13 +698,7 @@ public class SSOController : ControllerBase
             {
                 if (isLinking)
                 {
-                    var linkResult = CreateCanonicalLink("saml", provider, samlLinkState.JellyfinUserId, providerUserId);
-                    if (linkResult is not NoContentResult)
-                    {
-                        return linkResult;
-                    }
-
-                    return Redirect(GetRequestBase(config.SchemeOverride, config.PortOverride) + "/SSOViews/linking");
+                    return ParkLink("saml", provider, samlLinkState.JellyfinUserId, providerUserId, GetRequestBase(config.SchemeOverride, config.PortOverride));
                 }
 
                 return Content(
@@ -786,6 +798,11 @@ public class SSOController : ControllerBase
                 if (!linkingUserId.HasValue)
                 {
                     return BadRequest("The linking transaction is not associated with a Jellyfin user.");
+                }
+
+                if (SamlLinkStateManager.Count >= MaxAuthorizationStates)
+                {
+                    return ReturnError(StatusCodes.Status503ServiceUnavailable, "Too many linking transactions in progress. Try again in a few minutes.");
                 }
 
                 relayState = SamlLinkStatePrefix + Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
@@ -1122,6 +1139,42 @@ public class SSOController : ControllerBase
     }
 
     /// <summary>
+    /// Writes the link an identity provider's callback parked, for the Jellyfin user who started the
+    /// linking transaction. The callback page posts here with the browser's Jellyfin session; a browser
+    /// signed in as anyone else, or not signed in, can't complete another user's transaction.
+    /// </summary>
+    /// <param name="mode">The protocol, "oid" or "saml".</param>
+    /// <param name="provider">The provider name.</param>
+    /// <param name="request">The completion token the callback page received.</param>
+    /// <returns>204 when linked; 403 when the session user did not start the transaction.</returns>
+    [Authorize]
+    [HttpPost("{mode}/CompleteLink/{provider}")]
+    public async Task<ActionResult> CompleteLink([FromRoute] string mode, [FromRoute] string provider, [FromBody] LinkCompletionRequest request)
+    {
+        if (!string.Equals(mode, "oid", StringComparison.OrdinalIgnoreCase) && !string.Equals(mode, "saml", StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest("Mode must be 'oid' or 'saml'.");
+        }
+
+        var authorization = await _authContext.GetAuthorizationInfo(HttpContext.Request).ConfigureAwait(false);
+        if (!authorization.IsAuthenticated || authorization.User is null)
+        {
+            return Unauthorized();
+        }
+
+        switch (PendingLinks.TryTake(request?.Data, mode, provider, authorization.UserId, out var link))
+        {
+            case PendingLinkOutcome.Accepted:
+                return CreateCanonicalLink(link.Mode, link.Provider, link.JellyfinUserId, link.ProviderUserId);
+            case PendingLinkOutcome.WrongUser:
+                _logger.LogWarning("A {Mode} linking transaction for provider {Provider} was presented by a Jellyfin user who did not start it; nothing was linked.", mode, provider);
+                return StatusCode(StatusCodes.Status403Forbidden, "This linking transaction was started by another Jellyfin user. Nothing was linked.");
+            default:
+                return BadRequest("Invalid or expired linking transaction.");
+        }
+    }
+
+    /// <summary>
     /// Unregisters a given mapping from id within provider to user.
     /// </summary>
     /// <param name="mode">The mode of the function; SAML or OID.</param>
@@ -1414,6 +1467,22 @@ public class SSOController : ControllerBase
         return mappings;
     }
 
+    private ActionResult ParkLink(string mode, string provider, Guid jellyfinUserId, string providerUserId, string baseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(providerUserId))
+        {
+            return BadRequest("The SSO provider did not return a usable user identifier.");
+        }
+
+        string token = PendingLinks.Add(mode, provider, jellyfinUserId, providerUserId);
+        if (token is null)
+        {
+            return ReturnError(StatusCodes.Status503ServiceUnavailable, "Too many linking transactions in progress. Try again in a few minutes.");
+        }
+
+        return Content(WebResponse.LinkCompletion(token, provider, baseUrl, mode), MediaTypeNames.Text.Html);
+    }
+
     private ActionResult CreateCanonicalLink(string mode, string provider, [FromRoute] Guid jellyfinUserId, string providerUserId)
     {
         if (string.IsNullOrWhiteSpace(providerUserId))
@@ -1576,9 +1645,22 @@ public class SSOController : ControllerBase
         {
             try
             {
-                using var client = CreatePluginHttpClient();
+                // Not the shared client: avatar fetches get their own handler that refuses non-public
+                // destinations at connect time and follows no redirects.
+                using var client = new HttpClient(AvatarUrl.CreateHandler(), disposeHandler: true)
+                {
+                    Timeout = TimeSpan.FromSeconds(30),
+                    MaxResponseContentBufferSize = AvatarUrl.MaxAvatarBytes,
+                };
+                client.DefaultRequestHeaders.UserAgent.ParseAdd($"Jellyfin-Plugin-SSO-Auth +{Assembly.GetExecutingAssembly().GetName().Version} (https://github.com/irashack/jellyfin-plugin-sso)");
 
-                var avatarResponse = await client.GetAsync(avatarUrl);
+                if (AvatarUrl.Build(avatarUrl, null) is null)
+                {
+                    throw new Exception("Avatar URL is not an https URL to a public host.");
+                }
+
+                using var avatarResponse = await client.GetAsync(avatarUrl, HttpCompletionOption.ResponseContentRead);
+                avatarResponse.EnsureSuccessStatusCode();
 
                 if (!avatarResponse.Content.Headers.TryGetValues("content-type", out var contentTypeList))
                 {
@@ -1592,7 +1674,7 @@ public class SSOController : ControllerBase
                 }
 
                 var extension = contentType.Split("/").Last();
-                var stream = await avatarResponse.Content.ReadAsStreamAsync();
+                var stream = new MemoryStream(await avatarResponse.Content.ReadAsByteArrayAsync());
 
                 if (user != null)
                 {
@@ -1726,6 +1808,17 @@ public class SSOController : ControllerBase
         errorResult.StatusCode = code;
         return errorResult;
     }
+}
+
+/// <summary>
+/// The JSON body of the link completion route.
+/// </summary>
+public class LinkCompletionRequest
+{
+    /// <summary>
+    /// Gets or sets the completion token the provider's callback page received.
+    /// </summary>
+    public string Data { get; set; }
 }
 
 /// <summary>

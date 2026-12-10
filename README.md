@@ -320,7 +320,7 @@ The API is all done from a base URL of `/sso/`. JSON keys are case-insensitive; 
   - `defaultUsernameClaim`: string. The claim used as the username of users the plugin creates, and as the link key. Default `preferred_username`; `sub` is used when the claim is missing. Set it to `sub` for links that survive a username change at the provider.
   - `requireLinkedAccount`: boolean. When true, only an identity already linked to a Jellyfin user can sign in; an unlinked sign-in is refused with HTTP 403 and a plain-text message pointing to `/SSOViews/linking`, and no user is created or matched by name. Linking itself is unaffected. See [Account linking](#account-linking).
   - `defaultProvider`: string. Authentication provider assigned to the user after an SSO sign-in. Unset leaves it as it is. See `Unregister`.
-  - `avatarUrlFormat`: string. URL of the user's avatar, with claims written as `@{claim_type}`. Unset leaves avatars alone.
+  - `avatarUrlFormat`: string. URL of the user's avatar, with claims written as `@{claim_type}`. Unset leaves avatars alone. Claim values are URL-encoded, so a claim can fill a path segment or query value but not the host. Only `https` URLs to public addresses are fetched: private, loopback and link-local destinations are refused when the connection is made, redirects aren't followed, the server's proxy isn't used, and images over 5 MB are dropped.
   - `disableHttps`: boolean (insecure). Allow a discovery endpoint without HTTPS.
   - `disablePushedAuthorization`: boolean (insecure). Don't use pushed authorization requests; may be needed for Authelia.
   - `doNotValidateEndpoints`: boolean (insecure). Don't require the provider's endpoints to be on the issuer's host; may be needed for Google.
