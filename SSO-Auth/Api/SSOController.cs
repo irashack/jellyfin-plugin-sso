@@ -1307,7 +1307,7 @@ public class SSOController : ControllerBase
 
     /// <summary>
     /// Looks up the non-administrator Jellyfin user an OpenID identity is linked to, for a service that
-    /// binds accounts by identity (Reeltinee, homelab-ops #4739). Requires administrator privileges.
+    /// binds accounts by identity. Requires administrator privileges.
     /// The identity is never echoed back or logged.
     /// </summary>
     /// <param name="provider">The name of an existing OpenID provider.</param>
