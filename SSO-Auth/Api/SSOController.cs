@@ -1122,36 +1122,6 @@ public class SSOController : ControllerBase
     }
 
     /// <summary>
-    /// Create a canonical link for a given user. Must be performed by the user being changed, or admin.
-    /// </summary>
-    /// <param name="mode">The mode of the function; SAML or OID.</param>
-    /// <param name="provider">The name of the provider to link to a jellyfin account.</param>
-    /// <param name="jellyfinUserId">The user ID within jellyfin to link to the provider.</param>
-    /// <param name="authResponse">The client information to authenticate the user with.</param>
-    /// <returns>Whether this API endpoint succeeded.</returns>
-    [Authorize]
-    [HttpPost("{mode}/Link/{provider}/{jellyfinUserId}")]
-    [Consumes(MediaTypeNames.Application.Json)]
-    [Produces(MediaTypeNames.Application.Json)]
-    public async Task<ActionResult> AddCanonicalLink([FromRoute] string mode, [FromRoute] string provider, [FromRoute] Guid jellyfinUserId, [FromBody] AuthResponse authResponse)
-    {
-        if (!await RequestHelpers.AssertCanUpdateUser(_authContext, HttpContext.Request, jellyfinUserId, true).ConfigureAwait(false))
-        {
-            return StatusCode(StatusCodes.Status403Forbidden, "User is not allowed to link SSO providers.");
-        }
-
-        switch (mode.ToLower())
-        {
-            case "saml":
-                return SamlLink(provider, jellyfinUserId, authResponse);
-            case "oid":
-                return OidLink(provider, jellyfinUserId, authResponse);
-            default:
-                throw new ArgumentException($"{mode} is not a valid choice between 'saml' and 'oid'");
-        }
-    }
-
-    /// <summary>
     /// Unregisters a given mapping from id within provider to user.
     /// </summary>
     /// <param name="mode">The mode of the function; SAML or OID.</param>
@@ -1442,78 +1412,6 @@ public class SSOController : ControllerBase
         }
 
         return mappings;
-    }
-
-    /// <summary>
-    /// Validate a saml link request and create the link if it is valid.
-    /// </summary>
-    /// <param name="provider">The provider to authenticate against.</param>
-    /// <param name="jellyfinUserId">
-    ///   The ID of the account to be linked to the provider.
-    ///   Must be performed by this user, or an admin.
-    /// </param>
-    /// <param name="response">The data passed to the client to ensure it is the right one.</param>
-    /// <returns>JSON for the client to populate information with.</returns>
-    [Consumes(MediaTypeNames.Application.Json)]
-    [Produces(MediaTypeNames.Application.Json)]
-    private ActionResult SamlLink(string provider, Guid jellyfinUserId, AuthResponse response)
-    {
-        SamlConfig config;
-        try
-        {
-            config = SSOPlugin.Instance.Configuration.SamlConfigs[provider];
-        }
-        catch (KeyNotFoundException)
-        {
-            return BadRequest("No matching provider found");
-        }
-
-        var samlResponse = new Response(config.SamlCertificate, response.Data);
-
-        if (!samlResponse.IsValid())
-        {
-            return Problem("Invalid SAML signature");
-        }
-
-        string providerUserId = samlResponse.GetNameID();
-
-        return CreateCanonicalLink("saml", provider, jellyfinUserId, providerUserId);
-    }
-
-    /// <summary>
-    /// Validate an OIDC link request and create the link if it is valid.
-    /// </summary>
-    /// <param name="provider">The provider to authenticate against.</param>
-    /// <param name="jellyfinUserId">
-    ///   The ID of the account to be linked to the provider.
-    ///   Must be performed by this user, or an admin.
-    /// </param>
-    /// <param name="response">The data passed to the client to ensure it is the right one.</param>
-    /// <returns>JSON for the client to populate information with.</returns>
-    [Consumes(MediaTypeNames.Application.Json)]
-    [Produces(MediaTypeNames.Application.Json)]
-    private ActionResult OidLink(string provider, Guid jellyfinUserId, AuthResponse response)
-    {
-        OidConfig config;
-        try
-        {
-            config = SSOPlugin.Instance.Configuration.OidConfigs[provider];
-        }
-        catch (KeyNotFoundException)
-        {
-            return BadRequest("No matching provider found");
-        }
-
-        if (!string.IsNullOrEmpty(response.Data)
-            && StateManager.TryGetValue(response.Data, out var timedState)
-            && timedState.Valid
-            && !IsAuthorizationStateExpired(timedState.Created)
-            && string.Equals(timedState.Provider, provider, StringComparison.Ordinal))
-        {
-            return CreateCanonicalLink("oid", provider, jellyfinUserId, timedState.Username);
-        }
-
-        return BadRequest("Invalid or expired authorization state.");
     }
 
     private ActionResult CreateCanonicalLink(string mode, string provider, [FromRoute] Guid jellyfinUserId, string providerUserId)

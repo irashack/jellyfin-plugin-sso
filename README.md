@@ -36,6 +36,7 @@ This fork's own changes:
 3. **Admin link API**, `POST|DELETE|GET /sso/OID/AdminLink/{provider}/{jellyfinUserId}` and `POST /sso/OID/AdminLookup/{provider}`, for linking identities to existing users with an administrator API key, plus one lock around every write of provider configurations and links. See [Admin link API](#admin-link-api).
 4. **`disablePasswordLogin`** (**Disable password sign-in** on the configuration page; default `false`): refuses Jellyfin's own username and password sign-in at the API, so the server is SSO-only, with a list of break-glass users who may still use a password. Quick Connect and API keys keep working. See [Disabling password sign-in](#disabling-password-sign-in).
 5. **SAML responses must be meant for this server.** Besides the signature, a SAML response is accepted only if every `AudienceRestriction` in its assertion names the provider's `samlClientId`, it carries an expiry (`NotOnOrAfter` on its `Conditions` or `SubjectConfirmationData`), and it is inside every `NotBefore`/`NotOnOrAfter` window it states, with three minutes of clock skew allowed. Identity providers such as Keycloak sign the responses for all clients of a realm with one key, so before this a response issued to another application could be posted to `SAML/Auth` for a Jellyfin session as that user. Set the audience in the identity provider to the same value as `samlClientId` (Keycloak does this by itself).
+6. **The old link route is removed.** `POST /sso/{mode}/Link/{provider}/{jellyfinUserId}` linked any completed sign-in the client posted (any signed SAML response, or any finished OpenID sign-in for the provider) to the user, skipping the `StartLink` transaction. The linking page has used `StartLink` for a while; `DELETE` of a link is unchanged.
 
 Carried over from Buco7854's fork:
 
@@ -337,7 +338,6 @@ The API is all done from a base URL of `/sso/`. JSON keys are case-insensitive; 
 
 - GET `oid/links/JELLYFIN_USER_ID` and `saml/links/JELLYFIN_USER_ID` (_signed in_): the user's link keys per provider.
 - DELETE `MODE/Link/PROVIDER_NAME/JELLYFIN_USER_ID/LINK_KEY` (_signed in_; `MODE` is `oid` or `saml`): removes one link of the user.
-- POST `MODE/Link/PROVIDER_NAME/JELLYFIN_USER_ID` (_signed in_): links the identity of a completed sign-in (`data` as for `Auth`) to the user. The linking page uses `StartLink` instead.
 
 ### Admin link API
 
